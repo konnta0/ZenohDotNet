@@ -1,16 +1,16 @@
 # ZenohDotNet.Client
 
-High-level async Zenoh client library for .NET 8.0+ with modern C# features.
+High-level async Zenoh client library for .NET 10.0+ with modern C# features.
 
 ## Overview
 
-ZenohDotNet.Client provides a modern, idiomatic .NET API for Zenoh, built on top of ZenohDotNet.Native. It leverages .NET 8.0 features like async/await, IAsyncDisposable, record types, and more for a superior developer experience.
+ZenohDotNet.Client provides a modern, idiomatic .NET API for Zenoh, built on top of ZenohDotNet.Native. It leverages .NET 10.0 features like async/await, IAsyncDisposable, record types, and more for a superior developer experience.
 
 ## Features
 
 - **Async/Await**: Full async API using Task-based patterns
 - **CancellationToken Support**: All async methods support cancellation
-- **Modern C#**: Utilizes .NET 8.0 features (records, pattern matching, nullable reference types)
+- **Modern C#**: Utilizes .NET 10.0 features (records, pattern matching, nullable reference types)
 - **Memory Efficient**: Leverages Span<T> and modern .NET optimizations
 - **JSON Support**: Built-in System.Text.Json integration
 - **Type Safe**: Strongly-typed APIs with compile-time safety
@@ -28,7 +28,7 @@ This will automatically install the required ZenohDotNet.Native dependency.
 
 ## Requirements
 
-- .NET 8.0 or later
+- .NET 10.0 or later
 - Supported platforms: Windows, Linux, macOS (x64 and ARM64)
 
 ## Usage
@@ -245,7 +245,7 @@ var config = new SessionConfig
 
 | Feature | ZenohDotNet.Native | ZenohDotNet.Client |
 |---------|--------------|--------------|
-| Target | .NET Standard 2.1 | .NET 8.0+ |
+| Target | .NET Standard 2.1 | .NET 10.0+ |
 | API Style | Synchronous | Async/Await |
 | CancellationToken | ❌ | ✅ |
 | Resource Cleanup | IDisposable | IAsyncDisposable |

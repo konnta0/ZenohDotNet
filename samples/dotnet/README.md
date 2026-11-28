@@ -13,7 +13,7 @@ This directory contains sample applications demonstrating how to use ZenohDotNet
 
 ## Prerequisites
 
-- .NET 8.0 SDK or later
+- .NET 11.0 SDK or later
 - Zenoh native library built and available
 
 ## Building the Samples

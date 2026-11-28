@@ -3,7 +3,7 @@
 ![Development Status](https://img.shields.io/badge/status-alpha-red)
 ![Version](https://img.shields.io/badge/version-1.10.2.x-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![.NET](https://img.shields.io/badge/.NET-8.0-purple)
+![.NET](https://img.shields.io/badge/.NET-10.0%2B-purple)
 
 C# bindings for [Eclipse Zenoh](https://zenoh.io) distributed messaging — embedded native runtime and Unity support.
 
@@ -18,7 +18,7 @@ C# bindings for [Eclipse Zenoh](https://zenoh.io) distributed messaging — embe
 | **Zenoh runtime** | [zenoh Rust `1.10.2`](https://github.com/eclipse-zenoh/zenoh/releases/tag/1.10.2), statically linked into native binaries |
 | **Production use** | Evaluate for your workload; no stability guarantees yet |
 
-**Available today:** Session, Publisher, Subscriber, Query/Queryable, Liveliness, Source Generator; .NET 8+ and Unity 2021.3+ on desktop platforms.
+**Available today:** Session, Publisher, Subscriber, Query/Queryable, Liveliness, Source Generator; .NET 10+ and Unity 2021.3+ on desktop platforms.
 
 **Caveats:** Performance is not fully tuned; test coverage is still growing; Android/iOS libraries require a [manual cross-build](docs/mobile-build-guide.md). Migrating from Zenoh 1.8.x peers/routers may need [config updates](https://zenoh.io/docs/migration_1.9/regions/).
 
@@ -31,7 +31,7 @@ Terms: [LICENSE](LICENSE) (MIT for this repo) · [THIRD_PARTY_NOTICES.md](THIRD_
 ZenohDotNet provides three complementary packages for using Zenoh in .NET and Unity applications:
 
 - **ZenohDotNet.Native** - Low-level FFI bindings (.NET Standard 2.1) with embedded Zenoh runtime
-- **ZenohDotNet.Client** - High-level async API for .NET 8.0+ with modern C# features
+- **ZenohDotNet.Client** - High-level async API for .NET 10.0+ with modern C# features
 - **ZenohDotNet.Unity** - Unity-optimized wrapper with UniTask integration
 
 ### Key Features
@@ -40,7 +40,7 @@ ZenohDotNet provides three complementary packages for using Zenoh in .NET and Un
 - **Cross-Platform**: Windows, Linux, macOS on x64 and ARM64
 - **Mobile Support**: Android (arm64-v8a, armeabi-v7a, x86_64) and iOS (arm64)
 - **Unity Support**: First-class Unity integration with UniTask
-- **Modern C#**: Leverages .NET 8.0 features (async/await, records, pattern matching)
+- **Modern C#**: Leverages .NET 10.0 features (async/await, records, pattern matching)
 - **Type Safe**: Strongly-typed APIs with compile-time safety
 - **Memory Safe**: Proper resource management with IDisposable/IAsyncDisposable
 
@@ -67,7 +67,7 @@ ZenohDotNet provides three complementary packages for using Zenoh in .NET and Un
     │           │
 ┌───▼──────┐ ┌──▼─────────┐
 │ Unity    │ │ Client     │
-│ Wrapper  │ │ (.NET 8.0) │
+│ Wrapper  │ │ (.NET 10.0) │
 │ (.NETStd │ │ [NuGet]    │
 │  2.1)    │ └────────────┘
 │ [UPM]    │
@@ -76,7 +76,7 @@ ZenohDotNet provides three complementary packages for using Zenoh in .NET and Un
 
 ## Quick Start
 
-### .NET 8.0+ (ZenohDotNet.Client)
+### .NET 10.0+ (ZenohDotNet.Client)
 
 ```bash
 dotnet add package ZenohDotNet.Client
@@ -240,7 +240,7 @@ ZenohDotNet/
 │
 ├── src/                        # C# projects
 │   ├── ZenohDotNet.Native/           # Low-level bindings (.NET Standard 2.1)
-│   ├── ZenohDotNet.Client/           # High-level API (.NET 8.0)
+│   ├── ZenohDotNet.Client/           # High-level API (.NET 10.0)
 │   └── ZenohDotNet.Unity/            # Unity project (package development)
 │       └── Assets/Plugins/com.zenohdotnet.unity/  # UPM package
 │
@@ -275,7 +275,7 @@ Low-level P/Invoke bindings to the embedded Zenoh runtime. Native libraries for 
 
 Modern async C# API built on ZenohDotNet.Native.
 
-- **Target**: .NET 8.0+
+- **Target**: .NET 10.0+
 - **Use case**: Modern .NET applications
 - **API style**: Async/await with IAsyncDisposable
 - **Features**: JSON support, record types, pattern matching
@@ -312,7 +312,7 @@ https://github.com/konnta0/ZenohDotNet.git#upm@v1.10.2.1
 | Embedded Runtime | ✅ Yes | ❌ No (requires external build) |
 | Monorepo | ✅ Yes | ❌ No |
 | Unity Support | ✅ First-class (UniTask, UPM) | ⚠️ Limited |
-| .NET 8.0 Support | ✅ Yes (ZenohDotNet.Client) | ❌ No |
+| .NET 10.0+ Support | ✅ Yes (ZenohDotNet.Client) | ❌ No |
 | Cross-platform NuGet | ✅ All platforms in one package | ⚠️ Separate builds |
 | Build Automation | ✅ Full CI/CD | ⚠️ Manual |
 
