@@ -239,6 +239,49 @@ pub type ZenohQueryableCallback = unsafe extern "C" fn(*mut c_void, *mut c_void)
 /// Callback function type for get (query replies)
 pub type ZenohGetCallback = unsafe extern "C" fn(*const SampleData, *mut c_void);
 
+fn invoke_sample_callback(
+    sample: &Sample,
+    callback: ZenohGetCallback,
+    context_ptr: usize,
+) {
+    let key_cstr = match CString::new(sample.key_expr().as_str()) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+
+    let payload = sample.payload().to_bytes();
+    let kind = match sample.kind() {
+        SampleKind::Put => ZenohSampleKind::Put,
+        SampleKind::Delete => ZenohSampleKind::Delete,
+    };
+
+    let encoding_id = encoding_to_id(sample.encoding());
+    let (timestamp_valid, timestamp) = match sample.timestamp() {
+        Some(ts) => {
+            let ntp = ts.get_time().as_u64();
+            let id_bytes = ts.get_id().to_le_bytes();
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&id_bytes[..16.min(id_bytes.len())]);
+            (true, ZenohTimestamp { time_ntp64: ntp, id })
+        }
+        None => (false, ZenohTimestamp { time_ntp64: 0, id: [0u8; 16] }),
+    };
+
+    let c_sample = SampleData {
+        key_expr: key_cstr.as_ptr(),
+        payload_data: payload.as_ptr(),
+        payload_len: payload.len(),
+        kind,
+        encoding_id,
+        timestamp_valid,
+        timestamp,
+    };
+
+    unsafe {
+        callback(&c_sample, context_ptr as *mut c_void);
+    }
+}
+
 /// Error codes
 #[repr(C)]
 pub enum ZenohError {
@@ -350,7 +393,7 @@ pub extern "C" fn zenoh_declare_publisher(
         let handle = unsafe { &*(session as *const SessionWrapper) };
         let key = unsafe {
             match CStr::from_ptr(key_expr).to_str() {
-                Ok(s) => s,
+                Ok(s) => s.to_string(),
                 Err(e) => {
                     set_error(format!("Invalid UTF-8 in key expression: {}", e));
                     return ptr::null_mut();
@@ -360,17 +403,14 @@ pub extern "C" fn zenoh_declare_publisher(
 
         let session_arc = handle.session.clone();
         let publisher_result = run_blocking(async move {
-            handle.session.declare_publisher(key).await
+            session_arc.declare_publisher(key).await
         });
 
         match publisher_result {
             Ok(publisher) => {
-                let static_publisher: Publisher<'static> = unsafe {
-                    std::mem::transmute(publisher)
-                };
                 let pub_handle = Box::new(PublisherWrapper {
-                    publisher: Arc::new(static_publisher),
-                    _session: session_arc,
+                    publisher: Arc::new(publisher),
+                    _session: handle.session.clone(),
                 });
                 Box::into_raw(pub_handle) as *mut c_void
             }
@@ -640,42 +680,7 @@ pub extern "C" fn zenoh_get(
                 Ok(reply_receiver) => {
                     while let Ok(reply) = reply_receiver.recv_async().await {
                         if let Ok(sample) = reply.result() {
-                            let key_cstr = match CString::new(sample.key_expr().as_str()) {
-                                Ok(s) => s,
-                                Err(_) => continue,
-                            };
-
-                            let payload = sample.payload().to_bytes();
-                            let kind = match sample.kind() {
-                                SampleKind::Put => ZenohSampleKind::Put,
-                                SampleKind::Delete => ZenohSampleKind::Delete,
-                            };
-
-                            let encoding_id = encoding_to_id(sample.encoding());
-                            let (timestamp_valid, timestamp) = match sample.timestamp() {
-                                Some(ts) => {
-                                    let ntp = ts.get_time().as_u64();
-                                    let id_bytes = ts.get_id().to_le_bytes();
-                                    let mut id = [0u8; 16];
-                                    id.copy_from_slice(&id_bytes[..16.min(id_bytes.len())]);
-                                    (true, ZenohTimestamp { time_ntp64: ntp, id })
-                                }
-                                None => (false, ZenohTimestamp { time_ntp64: 0, id: [0u8; 16] }),
-                            };
-
-                            let c_sample = SampleData {
-                                key_expr: key_cstr.as_ptr(),
-                                payload_data: payload.as_ptr(),
-                                payload_len: payload.len(),
-                                kind,
-                                encoding_id,
-                                timestamp_valid,
-                                timestamp,
-                            };
-
-                            unsafe {
-                                callback(&c_sample, context_ptr as *mut c_void);
-                            }
+                            invoke_sample_callback(sample, callback, context_ptr);
                         }
                     }
                     ZenohError::Ok
@@ -930,7 +935,7 @@ pub extern "C" fn zenoh_declare_publisher_with_options(
         let handle = unsafe { &*(session as *const SessionWrapper) };
         let key = unsafe {
             match CStr::from_ptr(key_expr).to_str() {
-                Ok(s) => s,
+                Ok(s) => s.to_string(),
                 Err(e) => {
                     set_error(format!("Invalid UTF-8 in key expression: {}", e));
                     return ptr::null_mut();
@@ -961,7 +966,7 @@ pub extern "C" fn zenoh_declare_publisher_with_options(
 
         let session_arc = handle.session.clone();
         let publisher_result = run_blocking(async move {
-            handle.session
+            session_arc
                 .declare_publisher(key)
                 .congestion_control(congestion_control)
                 .priority(priority)
@@ -971,12 +976,9 @@ pub extern "C" fn zenoh_declare_publisher_with_options(
 
         match publisher_result {
             Ok(publisher) => {
-                let static_publisher: Publisher<'static> = unsafe {
-                    std::mem::transmute(publisher)
-                };
                 let pub_handle = Box::new(PublisherWrapper {
-                    publisher: Arc::new(static_publisher),
-                    _session: session_arc,
+                    publisher: Arc::new(publisher),
+                    _session: handle.session.clone(),
                 });
                 Box::into_raw(pub_handle) as *mut c_void
             }
@@ -1299,6 +1301,90 @@ pub extern "C" fn zenoh_liveliness_declare_subscriber(
         Err(_) => {
             set_error("Panic occurred in zenoh_liveliness_declare_subscriber");
             ptr::null_mut()
+        }
+    }
+}
+
+/// Callback function type for liveliness get (querying live tokens)
+pub type ZenohLivelinessGetCallback = unsafe extern "C" fn(*const c_char, *mut c_void);
+
+/// Queries currently alive liveliness tokens matching the given key expression.
+/// If timeout_ms is 0, Zenoh's default query timeout is used.
+///
+/// # Safety
+/// The key_expr pointer passed to the callback is valid only during the callback invocation.
+/// Do not store this pointer for later use. Copy the string if you need to retain it.
+///
+/// Returns ZenohError::Ok on success, error code on failure.
+/// Call zenoh_last_error() for error details.
+#[no_mangle]
+pub extern "C" fn zenoh_liveliness_get(
+    session: *mut c_void,
+    key_expr: *const c_char,
+    timeout_ms: u64,
+    callback: ZenohLivelinessGetCallback,
+    context: *mut c_void,
+) -> ZenohError {
+    clear_error();
+
+    let result = panic::catch_unwind(|| {
+        if session.is_null() {
+            set_error("Session pointer is null");
+            return ZenohError::NullPointer;
+        }
+        if key_expr.is_null() {
+            set_error("Key expression is null");
+            return ZenohError::NullPointer;
+        }
+
+        let handle = unsafe { &*(session as *const SessionWrapper) };
+        let key = unsafe {
+            match CStr::from_ptr(key_expr).to_str() {
+                Ok(s) => s,
+                Err(e) => {
+                    set_error(format!("Invalid UTF-8 in key expression: {}", e));
+                    return ZenohError::InvalidKeyExpr;
+                }
+            }
+        };
+
+        let context_ptr = context as usize;
+
+        run_blocking_local(async {
+            let mut builder = handle.session.liveliness().get(key);
+            if timeout_ms > 0 {
+                builder = builder.timeout(std::time::Duration::from_millis(timeout_ms));
+            }
+
+            match builder.await {
+                Ok(reply_receiver) => {
+                    while let Ok(reply) = reply_receiver.recv_async().await {
+                        if let Ok(sample) = reply.result() {
+                            let key_cstr = match CString::new(sample.key_expr().as_str()) {
+                                Ok(s) => s,
+                                Err(_) => continue,
+                            };
+
+                            unsafe {
+                                callback(key_cstr.as_ptr(), context_ptr as *mut c_void);
+                            }
+                        }
+                    }
+                    ZenohError::Ok
+                }
+                Err(e) => {
+                    set_error(format!("Liveliness get failed: {}", e));
+                    ZenohError::Unknown
+                }
+            }
+        })
+    });
+
+    match result {
+        Ok(err) => err,
+        Err(_) => {
+            set_error("Panic occurred in zenoh_liveliness_get");
+            ZenohError::Panic
         }
     }
 }
@@ -1633,7 +1719,7 @@ pub extern "C" fn zenoh_declare_querier(
         let handle = unsafe { &*(session as *const SessionWrapper) };
         let key = unsafe {
             match CStr::from_ptr(key_expr).to_str() {
-                Ok(s) => s,
+                Ok(s) => s.to_string(),
                 Err(e) => {
                     set_error(format!("Invalid UTF-8 in key expression: {}", e));
                     return ptr::null_mut();
@@ -1643,17 +1729,14 @@ pub extern "C" fn zenoh_declare_querier(
 
         let session_arc = handle.session.clone();
         let querier_result = run_blocking(async move {
-            handle.session.declare_querier(key).await
+            session_arc.declare_querier(key).await
         });
 
         match querier_result {
             Ok(querier) => {
-                let static_querier: zenoh::query::Querier<'static> = unsafe {
-                    std::mem::transmute(querier)
-                };
                 let q_handle = Box::new(QuerierWrapper {
-                    querier: static_querier,
-                    _session: session_arc,
+                    querier,
+                    _session: handle.session.clone(),
                 });
                 Box::into_raw(q_handle) as *mut c_void
             }
@@ -1695,58 +1778,25 @@ pub extern "C" fn zenoh_querier_get(
         let context_ptr = context as usize;
 
         let get_result = run_blocking_local(async {
-            handle.querier
-                .get()
-                .callback(move |reply| {
-                    if let Ok(sample) = reply.result() {
-                        let key_cstr = match CString::new(sample.key_expr().as_str()) {
-                            Ok(s) => s,
-                            Err(_) => return,
-                        };
+            let replies = handle.querier.get().await;
 
-                        let payload = sample.payload().to_bytes();
-                        let kind = match sample.kind() {
-                            SampleKind::Put => ZenohSampleKind::Put,
-                            SampleKind::Delete => ZenohSampleKind::Delete,
-                        };
-
-                        let encoding_id = encoding_to_id(sample.encoding());
-                        let (timestamp_valid, timestamp) = match sample.timestamp() {
-                            Some(ts) => {
-                                let ntp = ts.get_time().as_u64();
-                                let id_bytes = ts.get_id().to_le_bytes();
-                                let mut id = [0u8; 16];
-                                id.copy_from_slice(&id_bytes[..16.min(id_bytes.len())]);
-                                (true, ZenohTimestamp { time_ntp64: ntp, id })
-                            }
-                            None => (false, ZenohTimestamp { time_ntp64: 0, id: [0u8; 16] }),
-                        };
-
-                        let c_sample = SampleData {
-                            key_expr: key_cstr.as_ptr(),
-                            payload_data: payload.as_ptr(),
-                            payload_len: payload.len(),
-                            kind,
-                            encoding_id,
-                            timestamp_valid,
-                            timestamp,
-                        };
-
-                        unsafe {
-                            callback(&c_sample, context_ptr as *mut c_void);
+            match replies {
+                Ok(reply_receiver) => {
+                    while let Ok(reply) = reply_receiver.recv_async().await {
+                        if let Ok(sample) = reply.result() {
+                            invoke_sample_callback(sample, callback, context_ptr);
                         }
                     }
-                })
-                .await
+                    ZenohError::Ok
+                }
+                Err(e) => {
+                    set_error(format!("Querier get failed: {}", e));
+                    ZenohError::Unknown
+                }
+            }
         });
 
-        match get_result {
-            Ok(_) => ZenohError::Ok,
-            Err(e) => {
-                set_error(format!("Querier get failed: {}", e));
-                ZenohError::Unknown
-            }
-        }
+        get_result
     });
     
     match result {
@@ -1816,6 +1866,329 @@ mod tests {
         assert!(!subscriber.is_null());
 
         zenoh_undeclare_subscriber(subscriber);
+        zenoh_close(session);
+    }
+
+    #[test]
+    fn test_null_pointer_guards() {
+        extern "C" fn dummy_get_cb(_sample: *const SampleData, _context: *mut c_void) {}
+        extern "C" fn dummy_liveliness_cb(_key: *const c_char, _is_alive: bool, _context: *mut c_void) {}
+
+        let key = CString::new("test/null").unwrap();
+        assert!(matches!(
+            zenoh_get(ptr::null_mut(), key.as_ptr(), dummy_get_cb, ptr::null_mut()),
+            ZenohError::NullPointer
+        ));
+        assert!(zenoh_declare_querier(ptr::null_mut(), key.as_ptr()).is_null());
+        assert!(matches!(
+            zenoh_querier_get(ptr::null_mut(), dummy_get_cb, ptr::null_mut()),
+            ZenohError::NullPointer
+        ));
+        assert!(zenoh_liveliness_declare_token(ptr::null_mut(), key.as_ptr()).is_null());
+        assert!(zenoh_liveliness_declare_subscriber(
+            ptr::null_mut(),
+            key.as_ptr(),
+            dummy_liveliness_cb,
+            ptr::null_mut()
+        )
+        .is_null());
+    }
+
+    #[test]
+    fn test_queryable_and_session_get() {
+        use std::sync::Mutex;
+
+        struct ReplyState {
+            replies: Mutex<Vec<(String, Vec<u8>)>>,
+        }
+
+        extern "C" fn queryable_cb(query: *mut c_void, _context: *mut c_void) {
+            let selector_ptr = zenoh_query_selector(query);
+            assert!(!selector_ptr.is_null());
+            let selector = unsafe { CStr::from_ptr(selector_ptr) }
+                .to_str()
+                .unwrap()
+                .to_string();
+            zenoh_free_string(selector_ptr);
+
+            let key = CString::new(selector).unwrap();
+            let payload = b"hello from ffi queryable";
+            let err = zenoh_query_reply(query, key.as_ptr(), payload.as_ptr(), payload.len());
+            assert!(matches!(err, ZenohError::Ok));
+        }
+
+        extern "C" fn get_cb(sample: *const SampleData, context: *mut c_void) {
+            let state = unsafe { &*(context as *const ReplyState) };
+            let sample_ref = unsafe { &*sample };
+            let key = unsafe { CStr::from_ptr(sample_ref.key_expr) }
+                .to_str()
+                .unwrap()
+                .to_string();
+            let payload = unsafe {
+                std::slice::from_raw_parts(sample_ref.payload_data, sample_ref.payload_len)
+            }
+            .to_vec();
+            state.replies.lock().unwrap().push((key, payload));
+        }
+
+        let session = zenoh_open(ptr::null());
+        assert!(!session.is_null());
+
+        let key = CString::new("test/ffi/regression/get").unwrap();
+        let queryable = zenoh_declare_queryable(session, key.as_ptr(), queryable_cb, ptr::null_mut());
+        assert!(!queryable.is_null());
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let state = Box::new(ReplyState {
+            replies: Mutex::new(Vec::new()),
+        });
+        let err = zenoh_get(
+            session,
+            key.as_ptr(),
+            get_cb,
+            (&*state as *const ReplyState) as *mut c_void,
+        );
+        assert!(matches!(err, ZenohError::Ok));
+
+        let replies = state.replies.lock().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, "test/ffi/regression/get");
+        assert_eq!(replies[0].1, b"hello from ffi queryable");
+
+        zenoh_undeclare_queryable(queryable);
+        zenoh_close(session);
+    }
+
+    #[test]
+    fn test_liveliness_token_and_subscriber() {
+        use std::sync::{Condvar, Mutex};
+
+        struct LiveState {
+            events: Mutex<Vec<(String, bool)>>,
+            cvar: Condvar,
+        }
+
+        extern "C" fn live_cb(key: *const c_char, is_alive: bool, context: *mut c_void) {
+            let state = unsafe { &*(context as *const LiveState) };
+            let key_str = unsafe { CStr::from_ptr(key) }.to_str().unwrap().to_string();
+            let mut events = state.events.lock().unwrap();
+            events.push((key_str, is_alive));
+            state.cvar.notify_all();
+        }
+
+        let session = zenoh_open(ptr::null());
+        assert!(!session.is_null());
+
+        let state = Box::new(LiveState {
+            events: Mutex::new(Vec::new()),
+            cvar: Condvar::new(),
+        });
+
+        let sub_key = CString::new("test/ffi/regression/live/**").unwrap();
+        let sub = zenoh_liveliness_declare_subscriber(
+            session,
+            sub_key.as_ptr(),
+            live_cb,
+            (&*state as *const LiveState) as *mut c_void,
+        );
+        assert!(!sub.is_null());
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let token_key = CString::new("test/ffi/regression/live/node1").unwrap();
+        let token = zenoh_liveliness_declare_token(session, token_key.as_ptr());
+        assert!(!token.is_null());
+
+        {
+            let events = state.events.lock().unwrap();
+            let (events, _) = state
+                .cvar
+                .wait_timeout_while(events, std::time::Duration::from_secs(5), |ev| {
+                    !ev.iter().any(|(k, alive)| k == "test/ffi/regression/live/node1" && *alive)
+                })
+                .unwrap();
+            assert!(events.iter().any(|(k, alive)| k == "test/ffi/regression/live/node1" && *alive));
+        }
+
+        zenoh_liveliness_undeclare_token(token);
+
+        {
+            let events = state.events.lock().unwrap();
+            let (events, _) = state
+                .cvar
+                .wait_timeout_while(events, std::time::Duration::from_secs(5), |ev| {
+                    !ev.iter().any(|(k, alive)| k == "test/ffi/regression/live/node1" && !*alive)
+                })
+                .unwrap();
+            assert!(events.iter().any(|(k, alive)| k == "test/ffi/regression/live/node1" && !*alive));
+        }
+
+        zenoh_undeclare_subscriber(sub);
+        zenoh_close(session);
+    }
+
+    #[test]
+    fn test_querier_get_waits_for_async_reply_from_another_thread() {
+        use std::sync::Mutex;
+
+        struct ReplyState {
+            replies: Mutex<Vec<(String, Vec<u8>)>>,
+        }
+
+        extern "C" fn async_queryable_cb(query: *mut c_void, _context: *mut c_void) {
+            let query_addr = query as usize;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let query_ptr = query_addr as *mut c_void;
+                let selector_ptr = zenoh_query_selector(query_ptr);
+                assert!(!selector_ptr.is_null());
+                let selector = unsafe { CStr::from_ptr(selector_ptr) }
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                zenoh_free_string(selector_ptr);
+
+                let key = CString::new(selector).unwrap();
+                let payload = b"async reply from another thread";
+                let err = zenoh_query_reply(query_ptr, key.as_ptr(), payload.as_ptr(), payload.len());
+                assert!(matches!(err, ZenohError::Ok));
+            });
+        }
+
+        extern "C" fn get_cb(sample: *const SampleData, context: *mut c_void) {
+            let state = unsafe { &*(context as *const ReplyState) };
+            let sample_ref = unsafe { &*sample };
+            let key = unsafe { CStr::from_ptr(sample_ref.key_expr) }
+                .to_str()
+                .unwrap()
+                .to_string();
+            let payload = unsafe {
+                std::slice::from_raw_parts(sample_ref.payload_data, sample_ref.payload_len)
+            }
+            .to_vec();
+            state.replies.lock().unwrap().push((key, payload));
+        }
+
+        let session = zenoh_open(ptr::null());
+        assert!(!session.is_null());
+
+        let key = CString::new("test/ffi/querier/async_reply").unwrap();
+        let queryable = zenoh_declare_queryable(
+            session,
+            key.as_ptr(),
+            async_queryable_cb,
+            ptr::null_mut(),
+        );
+        assert!(!queryable.is_null());
+
+        let querier = zenoh_declare_querier(session, key.as_ptr());
+        assert!(!querier.is_null());
+
+        // Drop the key CString before calling querier_get to verify querier owns its key_expr
+        drop(key);
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let state = Box::new(ReplyState {
+            replies: Mutex::new(Vec::new()),
+        });
+        let err = zenoh_querier_get(
+            querier,
+            get_cb,
+            (&*state as *const ReplyState) as *mut c_void,
+        );
+        assert!(matches!(err, ZenohError::Ok));
+
+        let replies = state.replies.lock().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0, "test/ffi/querier/async_reply");
+        assert_eq!(replies[0].1, b"async reply from another thread");
+
+        zenoh_undeclare_querier(querier);
+        zenoh_undeclare_queryable(queryable);
+        zenoh_close(session);
+    }
+
+    #[test]
+    fn test_liveliness_get_returns_live_tokens_and_excludes_undeclared() {
+        use std::sync::Mutex;
+
+        extern "C" fn liveliness_get_cb(key: *const c_char, context: *mut c_void) {
+            let keys = unsafe { &*(context as *const Mutex<Vec<String>>) };
+            let key_str = unsafe { CStr::from_ptr(key) }.to_str().unwrap().to_string();
+            keys.lock().unwrap().push(key_str);
+        }
+
+        let null_key = CString::new("test/ffi/liveget/**").unwrap();
+        assert!(matches!(
+            zenoh_liveliness_get(
+                ptr::null_mut(),
+                null_key.as_ptr(),
+                1000,
+                liveliness_get_cb,
+                ptr::null_mut()
+            ),
+            ZenohError::NullPointer
+        ));
+
+        let session = zenoh_open(ptr::null());
+        assert!(!session.is_null());
+        assert!(matches!(
+            zenoh_liveliness_get(
+                session,
+                ptr::null(),
+                1000,
+                liveliness_get_cb,
+                ptr::null_mut()
+            ),
+            ZenohError::NullPointer
+        ));
+
+        let token1_key = CString::new("test/ffi/liveget/node1").unwrap();
+        let token2_key = CString::new("test/ffi/liveget/node2").unwrap();
+        let token1 = zenoh_liveliness_declare_token(session, token1_key.as_ptr());
+        let token2 = zenoh_liveliness_declare_token(session, token2_key.as_ptr());
+        assert!(!token1.is_null());
+        assert!(!token2.is_null());
+
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let keys = Box::new(Mutex::new(Vec::<String>::new()));
+        let pattern = CString::new("test/ffi/liveget/**").unwrap();
+        let err = zenoh_liveliness_get(
+            session,
+            pattern.as_ptr(),
+            2000,
+            liveliness_get_cb,
+            (&*keys as *const Mutex<Vec<String>>) as *mut c_void,
+        );
+        assert!(matches!(err, ZenohError::Ok));
+        {
+            let found = keys.lock().unwrap();
+            assert!(found.contains(&"test/ffi/liveget/node1".to_string()));
+            assert!(found.contains(&"test/ffi/liveget/node2".to_string()));
+        }
+
+        zenoh_liveliness_undeclare_token(token1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        keys.lock().unwrap().clear();
+        let err = zenoh_liveliness_get(
+            session,
+            pattern.as_ptr(),
+            0, // default timeout
+            liveliness_get_cb,
+            (&*keys as *const Mutex<Vec<String>>) as *mut c_void,
+        );
+        assert!(matches!(err, ZenohError::Ok));
+        {
+            let found = keys.lock().unwrap();
+            assert!(!found.contains(&"test/ffi/liveget/node1".to_string()));
+            assert!(found.contains(&"test/ffi/liveget/node2".to_string()));
+        }
+
+        zenoh_liveliness_undeclare_token(token2);
         zenoh_close(session);
     }
 }

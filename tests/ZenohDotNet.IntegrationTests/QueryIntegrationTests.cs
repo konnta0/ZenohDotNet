@@ -172,4 +172,229 @@ public class QueryIntegrationTests
         var q2Got = queryable2Received.Task.IsCompletedSuccessfully;
         Assert.True(q1Got || q2Got, "At least one queryable should receive the query");
     }
+
+    [Fact]
+    public async Task SessionGetAsync_QueriesQueryableDeclaredOnAnotherThread()
+    {
+        // Regression test: existing Session.GetAsync against a Queryable declared on another thread
+        var keyExpr = $"test/integration/query/cross-thread/{Guid.NewGuid()}";
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var session = await Session.OpenAsync();
+
+        var queryableTask = Task.Factory.StartNew(async () =>
+        {
+            await using var queryable = await session.DeclareQueryableAsync(keyExpr, query =>
+            {
+                query.Reply(keyExpr, "Reply from another thread");
+            });
+            ready.TrySetResult(true);
+            await stop.Task;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+        try
+        {
+            Assert.True(await Task.WhenAny(ready.Task, Task.Delay(TimeSpan.FromSeconds(5))) == ready.Task);
+            await Task.Delay(100);
+
+            var replies = new List<string>();
+            await session.GetAsync(keyExpr, sample =>
+            {
+                lock (replies)
+                {
+                    replies.Add(sample.GetPayloadAsString());
+                }
+            });
+
+            Assert.Single(replies);
+            Assert.Equal("Reply from another thread", replies[0]);
+        }
+        finally
+        {
+            stop.TrySetResult(true);
+            await queryableTask;
+        }
+    }
+
+    [Fact]
+    public async Task SessionGetAsync_WithTimeout_CompletesBeforeTimeout()
+    {
+        var keyExpr = $"test/integration/query/timeout/{Guid.NewGuid()}";
+        await using var session = await Session.OpenAsync();
+        await using var queryable = await session.DeclareQueryableAsync(keyExpr, query =>
+        {
+            query.Reply(keyExpr, "Fast reply");
+        });
+
+        await Task.Delay(100);
+
+        var replies = new List<string>();
+        await session.GetAsync(keyExpr, sample =>
+        {
+            lock (replies) { replies.Add(sample.GetPayloadAsString()); }
+        }, TimeSpan.FromSeconds(5));
+
+        Assert.Single(replies);
+        Assert.Equal("Fast reply", replies[0]);
+    }
+
+    [Fact]
+    public async Task QuerierGetAsync_QueriesQueryableDeclaredOnAnotherThread_SameSession()
+    {
+        var keyExpr = $"test/integration/querier/cross-thread/same/{Guid.NewGuid()}";
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var session = await Session.OpenAsync();
+
+        var queryableTask = Task.Factory.StartNew(async () =>
+        {
+            await using var queryable = await session.DeclareQueryableAsync(keyExpr, query =>
+            {
+                Thread.Sleep(50);
+                query.Reply(keyExpr, "Querier reply from another thread");
+            });
+            ready.TrySetResult(true);
+            await stop.Task;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+        try
+        {
+            Assert.True(await Task.WhenAny(ready.Task, Task.Delay(TimeSpan.FromSeconds(5))) == ready.Task);
+            await Task.Delay(100);
+
+            await using var querier = await session.DeclareQuerierAsync(keyExpr);
+            var replies = new List<string>();
+
+            await querier.GetAsync(sample =>
+            {
+                lock (replies)
+                {
+                    replies.Add(sample.GetPayloadAsString());
+                }
+            });
+
+            Assert.Single(replies);
+            Assert.Equal("Querier reply from another thread", replies[0]);
+        }
+        finally
+        {
+            stop.TrySetResult(true);
+            await queryableTask;
+        }
+    }
+
+    [Fact]
+    public async Task QuerierGetAsync_QueriesQueryableDeclaredOnAnotherThread_SeparateSessions()
+    {
+        var keyExpr = $"test/integration/querier/cross-thread/separate/{Guid.NewGuid()}";
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stop = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var queryableTask = Task.Factory.StartNew(async () =>
+        {
+            await using var queryableSession = await Session.OpenAsync();
+            await using var queryable = await queryableSession.DeclareQueryableAsync(keyExpr, query =>
+            {
+                Thread.Sleep(50);
+                query.Reply(keyExpr, "Querier reply from separate session thread");
+            });
+            ready.TrySetResult(true);
+            await stop.Task;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+        try
+        {
+            Assert.True(await Task.WhenAny(ready.Task, Task.Delay(TimeSpan.FromSeconds(5))) == ready.Task);
+            await Task.Delay(200);
+
+            await using var querierSession = await Session.OpenAsync();
+            await using var querier = await querierSession.DeclareQuerierAsync(keyExpr);
+            var replies = new List<string>();
+
+            await querier.GetAsync(sample =>
+            {
+                lock (replies)
+                {
+                    replies.Add(sample.GetPayloadAsString());
+                }
+            });
+
+            Assert.Single(replies);
+            Assert.Equal("Querier reply from separate session thread", replies[0]);
+        }
+        finally
+        {
+            stop.TrySetResult(true);
+            await queryableTask;
+        }
+    }
+
+    [Fact]
+    public async Task QuerierGetAsync_MultipleSequentialQueries_ReceivesAllReplies()
+    {
+        var keyExpr = $"test/integration/querier/multi/{Guid.NewGuid()}";
+        int count = 0;
+
+        await using var queryableSession = await Session.OpenAsync();
+        await using var querierSession = await Session.OpenAsync();
+
+        await using var queryable = await queryableSession.DeclareQueryableAsync(keyExpr, query =>
+        {
+            var n = Interlocked.Increment(ref count);
+            query.Reply(keyExpr, $"Response #{n}");
+        });
+
+        await Task.Delay(200);
+
+        await using var querier = await querierSession.DeclareQuerierAsync(keyExpr);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            var replies = new List<string>();
+            await querier.GetAsync(sample =>
+            {
+                lock (replies)
+                {
+                    replies.Add(sample.GetPayloadAsString());
+                }
+            });
+
+            Assert.Single(replies);
+            Assert.Equal($"Response #{i}", replies[0]);
+        }
+    }
+
+    [Fact]
+    public async Task QuerierGetAsync_WaitsForAsyncReplyDispatchedToAnotherThread()
+    {
+        var keyExpr = $"test/integration/querier/async-reply/{Guid.NewGuid()}";
+
+        await using var session = await Session.OpenAsync();
+        await using var queryable = await session.DeclareQueryableAsync(keyExpr, query =>
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(100);
+                query.Reply(keyExpr, "Delayed async thread reply");
+            });
+        });
+
+        await Task.Delay(100);
+
+        await using var querier = await session.DeclareQuerierAsync(keyExpr);
+        var replies = new List<string>();
+
+        await querier.GetAsync(sample =>
+        {
+            lock (replies)
+            {
+                replies.Add(sample.GetPayloadAsString());
+            }
+        }, TimeSpan.FromSeconds(5));
+
+        Assert.Single(replies);
+        Assert.Equal("Delayed async thread reply", replies[0]);
+    }
 }

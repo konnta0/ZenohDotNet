@@ -34,6 +34,9 @@ namespace ZenohDotNet.Native.FFI
         internal delegate void zenoh_liveliness_declare_subscriber_callback_delegate(byte* arg1, bool arg2, void* arg3);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        internal delegate void zenoh_liveliness_get_callback_delegate(byte* arg1, void* arg2);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         internal delegate void zenoh_querier_get_callback_delegate(SampleData* arg1, void* arg2);
 
 
@@ -86,6 +89,12 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Declares a subscriber on the given key expression with a callback.
         ///  Returns a pointer on success, NULL on failure.
+        ///
+        ///  # Safety
+        ///  The SampleData pointer passed to the callback is valid only during the callback invocation.
+        ///  Do not store this pointer or its contents (key_expr, payload_data) for later use.
+        ///  Copy the data if you need to retain it.
+        ///
         ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_declare_subscriber", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -106,6 +115,12 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Performs a get query (request-response pattern).
         ///  Returns 0 on success, error code on failure.
+        ///
+        ///  # Safety
+        ///  The SampleData pointer passed to the callback is valid only during the callback invocation.
+        ///  Do not store this pointer or its contents (key_expr, payload_data) for later use.
+        ///  Copy the data if you need to retain it.
+        ///
         ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_get", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
@@ -126,6 +141,14 @@ namespace ZenohDotNet.Native.FFI
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_query_reply", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_query_reply(void* query, byte* key_expr, byte* payload, nuint payload_len);
+
+        /// <summary>
+        ///  Drops (frees) a query without replying.
+        ///  Use this when you receive a query but decide not to reply to it.
+        ///  This prevents memory leaks when queries are not replied to.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "zenoh_query_drop", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void zenoh_query_drop(void* query);
 
         /// <summary>
         ///  Gets the selector (key expression) of a query.
@@ -149,6 +172,7 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Declares a publisher with options.
         ///  Returns a pointer on success, NULL on failure.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_declare_publisher_with_options", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void* zenoh_declare_publisher_with_options(void* session, byte* key_expr, PublisherOptions* options);
@@ -156,6 +180,7 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Deletes data for a key expression.
         ///  Returns ZenohError code.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_delete", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_delete(void* session, byte* key_expr);
@@ -163,6 +188,7 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Deletes data using a publisher.
         ///  Returns ZenohError code.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_publisher_delete", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_publisher_delete(void* publisher);
@@ -170,6 +196,7 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Put data directly on a session (without declaring a publisher).
         ///  Returns ZenohError code.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_put", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_put(void* session, byte* key_expr, byte* payload, nuint payload_len);
@@ -177,6 +204,7 @@ namespace ZenohDotNet.Native.FFI
         /// <summary>
         ///  Declares a liveliness token for the given key expression.
         ///  Returns a pointer on success, NULL on failure.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_liveliness_declare_token", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void* zenoh_liveliness_declare_token(void* session, byte* key_expr);
@@ -191,43 +219,66 @@ namespace ZenohDotNet.Native.FFI
         ///  Declares a liveliness subscriber.
         ///  The callback receives (key_expr, is_alive, context).
         ///  Returns a pointer on success, NULL on failure.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_liveliness_declare_subscriber", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void* zenoh_liveliness_declare_subscriber(void* session, byte* key_expr, zenoh_liveliness_declare_subscriber_callback_delegate callback, void* context);
 
         /// <summary>
+        ///  Queries currently alive liveliness tokens matching the given key expression.
+        ///  If timeout_ms is 0, Zenoh's default query timeout is used.
+        ///
+        ///  # Safety
+        ///  The key_expr pointer passed to the callback is valid only during the callback invocation.
+        ///  Do not store this pointer for later use. Copy the string if you need to retain it.
+        ///
+        ///  Returns ZenohError::Ok on success, error code on failure.
+        ///  Call zenoh_last_error() for error details.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "zenoh_liveliness_get", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern ZenohError zenoh_liveliness_get(void* session, byte* key_expr, ulong timeout_ms, zenoh_liveliness_get_callback_delegate callback, void* context);
+
+        /// <summary>
         ///  Gets the Zenoh ID of the session as a hex string.
         ///  Returns a C string that must be freed with zenoh_free_string.
+        ///  The format is a stable hex representation of the ZenohId bytes.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_session_zid", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern byte* zenoh_session_zid(void* session);
 
         /// <summary>
         ///  Publishes data with encoding on the given publisher.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_publisher_put_with_encoding", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_publisher_put_with_encoding(void* publisher, byte* payload, nuint payload_len, ZenohEncodingId encoding_id);
 
         /// <summary>
         ///  Puts data directly on a key expression with encoding.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_put_with_encoding", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_put_with_encoding(void* session, byte* key_expr, byte* payload, nuint payload_len, ZenohEncodingId encoding_id);
 
         /// <summary>
         ///  Puts data with attachment on a key expression.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_put_with_attachment", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_put_with_attachment(void* session, byte* key_expr, byte* payload, nuint payload_len, ZenohAttachmentItem* attachment_items, nuint attachment_count);
 
         /// <summary>
         ///  Declares a querier for repeated queries on the same key expression.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_declare_querier", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void* zenoh_declare_querier(void* session, byte* key_expr);
 
         /// <summary>
         ///  Performs a get query using the querier.
+        ///  The callback receives SampleData pointers that are valid only during the callback invocation.
+        ///  Do not store these pointers for later use.
+        ///  Call zenoh_last_error() for error details.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "zenoh_querier_get", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern ZenohError zenoh_querier_get(void* querier, zenoh_querier_get_callback_delegate callback, void* context);

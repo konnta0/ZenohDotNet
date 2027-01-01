@@ -16,6 +16,7 @@ namespace ZenohDotNet.Native
         // [MonoPInvokeCallback] and pass the user callback through the native
         // context pointer (a GCHandle to Action<Sample>).
         private static readonly NativeMethods.zenoh_get_callback_delegate _staticGetCallback = OnGetReplyStatic;
+        private static readonly NativeMethods.zenoh_liveliness_get_callback_delegate _staticLivelinessGetCallback = OnLivelinessGetReplyStatic;
 
         private unsafe void* _handle;
         private bool _disposed;
@@ -311,6 +312,74 @@ namespace ZenohDotNet.Native
         }
 
         /// <summary>
+        /// Queries currently alive liveliness tokens matching the given key expression
+        /// and invokes the callback for each matching token key expression.
+        /// </summary>
+        /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+        /// <param name="callback">The callback invoked for each matching alive token key expression.</param>
+        /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+        public unsafe void LivelinessGet(string keyExpr, Action<string> callback, TimeSpan? timeout = null)
+        {
+            if (string.IsNullOrEmpty(keyExpr))
+                throw new ArgumentNullException(nameof(keyExpr));
+            if (callback == null)
+                throw new ArgumentNullException(nameof(callback));
+            if (timeout.HasValue && timeout.Value <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be greater than zero.");
+
+            ThrowIfDisposed();
+
+            ulong timeoutMs = timeout.HasValue
+                ? (ulong)Math.Max(1.0, Math.Ceiling(timeout.Value.TotalMilliseconds))
+                : 0UL;
+
+            var keyBytes = Encoding.UTF8.GetBytes(keyExpr + "\0");
+            var callbackHandle = GCHandle.Alloc(callback);
+
+            try
+            {
+                fixed (byte* keyPtr = keyBytes)
+                {
+                    var result = NativeMethods.zenoh_liveliness_get(
+                        _handle,
+                        keyPtr,
+                        timeoutMs,
+                        _staticLivelinessGetCallback,
+                        (void*)GCHandle.ToIntPtr(callbackHandle));
+
+                    if (result != ZenohError.Ok)
+                    {
+                        throw ZenohException.FromLastError($"Liveliness get failed with error code: {result}");
+                    }
+                }
+            }
+            finally
+            {
+                callbackHandle.Free();
+            }
+        }
+
+        /// <summary>
+        /// Queries currently alive liveliness tokens matching the given key expression
+        /// and returns their key expressions.
+        /// </summary>
+        /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+        /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+        /// <returns>A list of matching alive token key expressions.</returns>
+        public IReadOnlyList<string> GetLivelinessTokens(string keyExpr, TimeSpan? timeout = null)
+        {
+            var tokens = new List<string>();
+            LivelinessGet(keyExpr, tokenKey =>
+            {
+                lock (tokens)
+                {
+                    tokens.Add(tokenKey);
+                }
+            }, timeout);
+            return tokens;
+        }
+
+        /// <summary>
         /// Gets the Zenoh ID of this session.
         /// </summary>
         public unsafe string GetZenohId()
@@ -395,6 +464,29 @@ namespace ZenohDotNet.Native
             finally
             {
                 callbackHandle.Free();
+            }
+        }
+
+#if UNITY_2018_1_OR_NEWER
+        [AOT.MonoPInvokeCallback(typeof(NativeMethods.zenoh_liveliness_get_callback_delegate))]
+#endif
+        private static unsafe void OnLivelinessGetReplyStatic(byte* keyExprPtr, void* contextPtr)
+        {
+            if (contextPtr == null || keyExprPtr == null)
+                return;
+
+            var handle = GCHandle.FromIntPtr((IntPtr)contextPtr);
+            if (handle.Target is not Action<string> callback)
+                return;
+
+            try
+            {
+                string keyExpr = Marshal.PtrToStringUTF8((IntPtr)keyExprPtr) ?? string.Empty;
+                callback(keyExpr);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Exception in liveliness get callback: {ex}");
             }
         }
 

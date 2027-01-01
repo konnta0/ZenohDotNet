@@ -359,6 +359,57 @@ public sealed class Session : IAsyncDisposable
         return await Task.Run(() => new LivelinessSubscriber(_nativeSession, keyExpr, callback), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Queries currently alive liveliness tokens matching the specified key expression asynchronously
+    /// and invokes the callback for each matching token key expression.
+    /// </summary>
+    /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+    /// <param name="callback">The callback invoked for each matching alive token key expression.</param>
+    /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the async operation.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when keyExpr or callback is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when timeout is less than or equal to zero.</exception>
+    /// <exception cref="Native.ZenohException">Thrown when the query fails.</exception>
+    public async Task LivelinessGetAsync(
+        string keyExpr,
+        Action<string> callback,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(keyExpr);
+        ArgumentNullException.ThrowIfNull(callback);
+        if (timeout.HasValue && timeout.Value <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be greater than zero.");
+        ThrowIfDisposed();
+
+        await Task.Run(() => _nativeSession.LivelinessGet(keyExpr, callback, timeout), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Queries currently alive liveliness tokens matching the specified key expression asynchronously
+    /// and returns their key expressions.
+    /// </summary>
+    /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+    /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the async operation, containing the matching alive token key expressions.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when keyExpr is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when timeout is less than or equal to zero.</exception>
+    /// <exception cref="Native.ZenohException">Thrown when the query fails.</exception>
+    public async Task<IReadOnlyList<string>> GetLivelinessTokensAsync(
+        string keyExpr,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(keyExpr);
+        if (timeout.HasValue && timeout.Value <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be greater than zero.");
+        ThrowIfDisposed();
+
+        return await Task.Run(() => _nativeSession.GetLivelinessTokens(keyExpr, timeout), cancellationToken).ConfigureAwait(false);
+    }
+
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 
@@ -185,6 +186,30 @@ namespace ZenohDotNet.Unity
         }
 
         /// <summary>
+        /// Declares a querier for repeated queries on the same key expression.
+        /// </summary>
+        /// <param name="keyExpr">The key expression to query.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>A UniTask representing the async operation, containing the Querier.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when keyExpr is null or empty.</exception>
+        /// <exception cref="ZenohDotNet.Native.ZenohException">Thrown when the querier cannot be created.</exception>
+        public async UniTask<Querier> DeclareQuerierAsync(
+            string keyExpr,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(keyExpr))
+                throw new ArgumentNullException(nameof(keyExpr));
+
+            ThrowIfDisposed();
+
+            return await UniTask.RunOnThreadPool(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return new Querier(_nativeSession, keyExpr);
+            }, cancellationToken: cancellationToken);
+        }
+
+        /// <summary>
         /// Declares a liveliness token for the specified key expression.
         /// The token signals that a resource is alive. When disposed, the resource is considered dead.
         /// </summary>
@@ -244,6 +269,76 @@ namespace ZenohDotNet.Unity
                 };
 
                 return new LivelinessSubscriber(_nativeSession, keyExpr, wrappedCallback);
+            }, cancellationToken: cancellationToken);
+        }
+
+        /// <summary>
+        /// Queries currently alive liveliness tokens matching the specified key expression asynchronously.
+        /// Callbacks will be invoked on the Unity main thread.
+        /// </summary>
+        /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+        /// <param name="callback">The callback invoked for each matching alive token key expression (runs on main thread).</param>
+        /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>A UniTask representing the async operation.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when keyExpr or callback is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when timeout is less than or equal to zero.</exception>
+        /// <exception cref="ZenohDotNet.Native.ZenohException">Thrown when the query fails.</exception>
+        public async UniTask LivelinessGetAsync(
+            string keyExpr,
+            Action<string> callback,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(keyExpr))
+                throw new ArgumentNullException(nameof(keyExpr));
+            if (callback == null)
+                throw new ArgumentNullException(nameof(callback));
+            if (timeout.HasValue && timeout.Value <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be greater than zero.");
+
+            ThrowIfDisposed();
+
+            await UniTask.RunOnThreadPool(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                Action<string> wrappedCallback = tokenKeyExpr =>
+                {
+                    UniTask.Post(() => callback(tokenKeyExpr));
+                };
+
+                _nativeSession.LivelinessGet(keyExpr, wrappedCallback, timeout);
+            }, cancellationToken: cancellationToken);
+        }
+
+        /// <summary>
+        /// Queries currently alive liveliness tokens matching the specified key expression asynchronously
+        /// and returns their key expressions.
+        /// </summary>
+        /// <param name="keyExpr">The key expression matching liveliness tokens to query (supports wildcards like "my/**").</param>
+        /// <param name="timeout">Optional query timeout. If null, Zenoh's default query timeout is used.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>A UniTask representing the async operation, containing the matching alive token key expressions.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when keyExpr is null or empty.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when timeout is less than or equal to zero.</exception>
+        /// <exception cref="ZenohDotNet.Native.ZenohException">Thrown when the query fails.</exception>
+        public async UniTask<IReadOnlyList<string>> GetLivelinessTokensAsync(
+            string keyExpr,
+            TimeSpan? timeout = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(keyExpr))
+                throw new ArgumentNullException(nameof(keyExpr));
+            if (timeout.HasValue && timeout.Value <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be greater than zero.");
+
+            ThrowIfDisposed();
+
+            return await UniTask.RunOnThreadPool(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return _nativeSession.GetLivelinessTokens(keyExpr, timeout);
             }, cancellationToken: cancellationToken);
         }
 

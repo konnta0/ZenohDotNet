@@ -62,4 +62,44 @@ public class LivelinessTests
         // Act & Assert - should not throw
         await subscriber.DisposeAsync();
     }
+
+    [Fact]
+    [Trait("Category", "RequiresNative")]
+    public async Task Session_LivelinessGetAsync_And_GetLivelinessTokensAsync_Succeed()
+    {
+        var baseKey = $"test/client/liveliness/get/{Guid.NewGuid():N}";
+        var tokenKey = $"{baseKey}/service1";
+
+        await using var session = await Session.OpenAsync();
+        await using var token = await session.DeclareLivelinessTokenAsync(tokenKey);
+
+        await Task.Delay(100);
+
+        var received = new List<string>();
+        await session.LivelinessGetAsync($"{baseKey}/**", key =>
+        {
+            lock (received)
+            {
+                received.Add(key);
+            }
+        }, TimeSpan.FromSeconds(2));
+
+        Assert.Contains(tokenKey, received);
+
+        var tokens = await session.GetLivelinessTokensAsync($"{baseKey}/**", TimeSpan.FromSeconds(2));
+        Assert.Contains(tokenKey, tokens);
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresNative")]
+    public async Task Session_LivelinessGetAsync_InvalidArguments_Throw()
+    {
+        await using var session = await Session.OpenAsync();
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => session.LivelinessGetAsync(null!, _ => { }));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => session.LivelinessGetAsync("test/**", null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => session.GetLivelinessTokensAsync(null!));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => session.LivelinessGetAsync("test/**", _ => { }, TimeSpan.Zero));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => session.GetLivelinessTokensAsync("test/**", TimeSpan.FromMilliseconds(-5)));
+    }
 }

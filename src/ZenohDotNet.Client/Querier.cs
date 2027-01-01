@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ZenohDotNet.Client;
@@ -28,7 +29,20 @@ public sealed class Querier : IAsyncDisposable
     /// <returns>A task representing the async operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown when callback is null.</exception>
     /// <exception cref="Native.ZenohException">Thrown when the query fails.</exception>
-    public async Task GetAsync(Action<Sample> callback)
+    public Task GetAsync(Action<Sample> callback)
+    {
+        return GetAsync(callback, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Performs a get query and invokes the callback for each reply asynchronously.
+    /// </summary>
+    /// <param name="callback">Callback invoked for each reply sample.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the async operation.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when callback is null.</exception>
+    /// <exception cref="Native.ZenohException">Thrown when the query fails.</exception>
+    public async Task GetAsync(Action<Sample> callback, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(callback);
         ThrowIfDisposed();
@@ -37,7 +51,35 @@ public sealed class Querier : IAsyncDisposable
         {
             var sample = Session.ConvertNativeSample(nativeSample);
             callback(sample);
-        })).ConfigureAwait(false);
+        }), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Performs a get query with a timeout and invokes the callback for each reply asynchronously.
+    /// </summary>
+    /// <param name="callback">Callback invoked for each reply sample.</param>
+    /// <param name="timeout">The timeout duration.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task representing the async operation.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when callback is null.</exception>
+    /// <exception cref="TimeoutException">Thrown when the query exceeds the timeout.</exception>
+    /// <exception cref="Native.ZenohException">Thrown when the query fails.</exception>
+    public async Task GetAsync(Action<Sample> callback, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        ThrowIfDisposed();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+
+        try
+        {
+            await GetAsync(callback, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The querier query for '{KeyExpression}' timed out after {timeout.TotalMilliseconds}ms.");
+        }
     }
 
     private void ThrowIfDisposed()

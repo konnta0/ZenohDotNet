@@ -64,4 +64,33 @@ public class SessionTests
         Assert.NotNull(subscriber);
         Assert.Equal("test/demo", subscriber.KeyExpression);
     }
+
+    [Fact]
+    [Trait("Category", "RequiresNative")]
+    public async Task Session_DeclareQuerierAsync_And_GetAsync_Succeeds()
+    {
+        var keyExpr = $"test/client/querier/{Guid.NewGuid():N}";
+        await using var session = await Session.OpenAsync();
+        await using var queryable = await session.DeclareQueryableAsync(keyExpr, query =>
+        {
+            query.Reply(keyExpr, "client-querier-reply");
+        });
+        await using var querier = await session.DeclareQuerierAsync(keyExpr);
+
+        Assert.Equal(keyExpr, querier.KeyExpression);
+
+        await Task.Delay(100);
+
+        var replies = new List<string>();
+        await querier.GetAsync(sample =>
+        {
+            lock (replies)
+            {
+                replies.Add(sample.GetPayloadAsString());
+            }
+        });
+
+        Assert.Single(replies);
+        Assert.Equal("client-querier-reply", replies[0]);
+    }
 }

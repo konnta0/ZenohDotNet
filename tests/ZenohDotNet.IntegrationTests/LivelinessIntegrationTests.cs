@@ -218,4 +218,67 @@ public class LivelinessIntegrationTests
         Assert.All(matchedKeys, k => Assert.Contains("sensors", k));
         Assert.DoesNotContain(matchedKeys, k => k.Contains("actuators"));
     }
+
+    [Fact]
+    public async Task LivelinessGetAsync_FindsTokensAcrossSessions_AndExcludesDisposed()
+    {
+        var baseKey = $"test/integration/liveliness/get/{Guid.NewGuid()}";
+        var token1Key = $"{baseKey}/sensors/temp";
+        var token2Key = $"{baseKey}/sensors/humidity";
+        var token3Key = $"{baseKey}/actuators/motor";
+
+        await using var querySession = await Session.OpenAsync();
+        await using var tokenSession1 = await Session.OpenAsync();
+        await using var tokenSession2 = await Session.OpenAsync();
+
+        var token1 = await tokenSession1.DeclareLivelinessTokenAsync(token1Key);
+        await using var token2 = await tokenSession2.DeclareLivelinessTokenAsync(token2Key);
+        await using var token3 = await tokenSession2.DeclareLivelinessTokenAsync(token3Key);
+
+        await Task.Delay(300);
+
+        // Query only sensors/** via GetLivelinessTokensAsync
+        var sensorTokens = await querySession.GetLivelinessTokensAsync($"{baseKey}/sensors/**", TimeSpan.FromSeconds(3));
+        Assert.Contains(token1Key, sensorTokens);
+        Assert.Contains(token2Key, sensorTokens);
+        Assert.DoesNotContain(token3Key, sensorTokens);
+
+        // Query all via callback-based LivelinessGetAsync
+        var allTokens = new List<string>();
+        await querySession.LivelinessGetAsync($"{baseKey}/**", key =>
+        {
+            lock (allTokens)
+            {
+                allTokens.Add(key);
+            }
+        }, TimeSpan.FromSeconds(3));
+
+        Assert.Contains(token1Key, allTokens);
+        Assert.Contains(token2Key, allTokens);
+        Assert.Contains(token3Key, allTokens);
+
+        // Dispose token1 and verify it disappears from subsequent liveliness get
+        await token1.DisposeAsync();
+        await Task.Delay(200);
+
+        var remaining = await querySession.GetLivelinessTokensAsync($"{baseKey}/sensors/**", TimeSpan.FromSeconds(3));
+        Assert.DoesNotContain(token1Key, remaining);
+        Assert.Contains(token2Key, remaining);
+    }
+
+    [Fact]
+    public async Task LivelinessGetAsync_SameSession_FindsDeclaredTokens()
+    {
+        var baseKey = $"test/integration/liveliness/get-same/{Guid.NewGuid()}";
+        var tokenKey = $"{baseKey}/local";
+
+        await using var session = await Session.OpenAsync();
+        await using var token = await session.DeclareLivelinessTokenAsync(tokenKey);
+
+        await Task.Delay(100);
+
+        var tokens = await session.GetLivelinessTokensAsync($"{baseKey}/**");
+        Assert.Single(tokens);
+        Assert.Equal(tokenKey, tokens[0]);
+    }
 }

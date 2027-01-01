@@ -81,4 +81,63 @@ public class SessionTests
         Assert.Throws<ArgumentNullException>(() =>
             session.DeclareSubscriber("test/demo", null!));
     }
+
+    [Fact]
+    public void Session_Get_WithQueryable_ReceivesReply()
+    {
+        // Arrange
+        var keyExpr = $"test/native/get/{Guid.NewGuid():N}";
+        var replies = new List<Sample>();
+
+        using var session = new Session();
+        using var queryable = session.DeclareQueryable(keyExpr, query =>
+        {
+            query.Reply(keyExpr, "native-reply");
+        });
+
+        Thread.Sleep(100);
+
+        // Act
+        session.Get(keyExpr, sample => replies.Add(sample));
+
+        // Assert
+        Assert.Single(replies);
+        Assert.Equal(keyExpr, replies[0].KeyExpression);
+        Assert.Equal("native-reply", replies[0].GetPayloadAsString());
+    }
+
+    [Fact]
+    public void Session_Get_NullArguments_ThrowsArgumentNullException()
+    {
+        using var session = new Session();
+
+        Assert.Throws<ArgumentNullException>(() => session.Get(null!, _ => { }));
+        Assert.Throws<ArgumentNullException>(() => session.Get("test/demo", null!));
+    }
+
+    [Fact]
+    public void Session_DeclareQueryable_NullArguments_ThrowsArgumentNullException()
+    {
+        using var session = new Session();
+
+        Assert.Throws<ArgumentNullException>(() => session.DeclareQueryable(null!, _ => { }));
+        Assert.Throws<ArgumentNullException>(() => session.DeclareQueryable("test/demo", null!));
+    }
+
+    [Fact]
+    public void Session_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var session = new Session();
+        session.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => session.DeclarePublisher("test/demo"));
+        Assert.Throws<ObjectDisposedException>(() => session.DeclareSubscriber("test/demo", _ => { }));
+        Assert.Throws<ObjectDisposedException>(() => session.DeclareQueryable("test/demo", _ => { }));
+        Assert.Throws<ObjectDisposedException>(() => session.DeclareQuerier("test/demo"));
+        Assert.Throws<ObjectDisposedException>(() => session.Get("test/demo", _ => { }));
+        Assert.Throws<ObjectDisposedException>(() => session.DeclareLivelinessToken("test/demo"));
+        Assert.Throws<ObjectDisposedException>(() => session.DeclareLivelinessSubscriber("test/demo", (_, _) => { }));
+        Assert.Throws<ObjectDisposedException>(() => session.LivelinessGet("test/demo", _ => { }));
+        Assert.Throws<ObjectDisposedException>(() => session.GetLivelinessTokens("test/demo"));
+    }
 }

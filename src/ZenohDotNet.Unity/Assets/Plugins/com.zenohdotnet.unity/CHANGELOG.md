@@ -5,6 +5,16 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.2.3] - 2027-01-02
+
+### Added
+- `Session.LivelinessGetAsync` and `Session.GetLivelinessTokensAsync` (and native `Session.LivelinessGet` / `Session.GetLivelinessTokens`) for querying currently alive liveliness tokens (#3)
+- `ZenohDotNet.Unity.Querier` wrapper and `Session.DeclareQuerierAsync` with main-thread callback dispatching
+
+### Fixed
+- Wait for all replies in `zenoh_querier_get` instead of returning before replies arrive, fixing `Querier.GetAsync()` when querying a `Queryable` on another thread or session (#4)
+- Pass owned key expressions when declaring publishers and queriers in Rust FFI instead of transmuting borrowed C strings
+
 ## [1.10.2.1] - 2026-11-03
 
 ### Fixed
